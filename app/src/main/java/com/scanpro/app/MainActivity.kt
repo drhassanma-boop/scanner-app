@@ -277,9 +277,3 @@ class MainActivity : AppCompatActivity() {
         ioExecutor.shutdown()
     }
 }
-```[cite: 1]
-
-### طريقة استبداله في GitHub
-افتح ملف `app/src/main/java/com/scanpro/app/MainActivity.kt` في مستودعك، اضغط على أيقونة التعديل (القلم)، استبدل المحتوى بالكود أعلاه، ثم اضغط **Commit changes...** ثم **Commit changes** ليبدأ GitHub Actions ببناء النسخة المحدثة تلقائيًا[cite: 1].
-
-<FollowUp label="هل تريد إضافة ميزة معينة من قائمة النسخة الاحترافية (مثل OCR أو حماية PDF)؟" query="أضف ميزة حماية ملف PDF بكلمة مرور أو إضافة توقيع إلى تطبيق Scan Pro في أندرويد."/>
