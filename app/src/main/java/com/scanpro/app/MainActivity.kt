@@ -31,7 +31,6 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.arabic.ArabicTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 import java.text.SimpleDateFormat
@@ -249,7 +248,7 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(shareButton)
 
         ocrButton = createButton("🔤  استخراج نص (OCR)", "#0891B2").apply {
-            setOnClickListener { promptOcrLanguage() }
+            setOnClickListener { startOcrForCurrentPdf() }
         }
         rootLayout.addView(ocrButton)
 
@@ -284,30 +283,18 @@ class MainActivity : AppCompatActivity() {
         updateButtonsState()
     }
 
-    private fun promptOcrLanguage() {
+    private fun startOcrForCurrentPdf() {
         val targetUri = pdfUri ?: savedUri ?: return
-        AlertDialog.Builder(this)
-            .setTitle("اختر لغة استخراج النص (OCR)")
-            .setItems(arrayOf("العربية (Arabic)", "الإنجليزية (English)")) { _, which ->
-                val useArabic = (which == 0)
-                extractTextFromPdfUri(targetUri, useArabic)
-            }
-            .setNegativeButton("إلغاء", null)
-            .show()
+        extractTextFromPdfUri(targetUri)
     }
 
-    private fun extractTextFromPdfUri(uri: Uri, useArabic: Boolean) {
+    private fun extractTextFromPdfUri(uri: Uri) {
         isBusy = true
-        val langLabel = if (useArabic) "العربية" else "الإنجليزية"
-        statusView.text = "جارٍ استخراج النص ($langLabel)..."
+        statusView.text = "جارٍ استخراج النص (English / Latin)..."
         updateButtonsState()
 
         ioExecutor.execute {
-            val recognizer = if (useArabic) {
-                TextRecognition.getClient(ArabicTextRecognizerOptions.Builder().build())
-            } else {
-                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            }
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
             var tempPdfFile: File? = null
             var pfd: ParcelFileDescriptor? = null
@@ -368,11 +355,11 @@ class MainActivity : AppCompatActivity() {
                     statusView.text = "تعذر استخراج النص"
                     AlertDialog.Builder(this)
                         .setTitle("تنبيه OCR")
-                        .setMessage("تعذر إتمام استخراج النص:\n$errorMsg\n\nتأكد من اتصال الإنترنت لأول تحميل لنموذج اللغة إن لزم الأمر.")
+                        .setMessage("تعذر إتمام استخراج النص:\n$errorMsg")
                         .setPositiveButton("حسنًا", null)
                         .show()
                 } else {
-                    statusView.text = "اكتمل استخراج النص ($langLabel) ✓"
+                    statusView.text = "اكتمل استخراج النص ✓"
                     showExtractedTextDialog(
                         if (finalText.isNotEmpty()) finalText else "لم يتم العثور على نص في المستند."
                     )
@@ -501,7 +488,7 @@ class MainActivity : AppCompatActivity() {
                     1 -> {
                         pdfUri = uriForFile(file)
                         updateButtonsState()
-                        promptOcrLanguage()
+                        startOcrForCurrentPdf()
                     }
                     2 -> {
                         if (file.delete()) {
@@ -574,6 +561,3 @@ class MainActivity : AppCompatActivity() {
         ioExecutor.shutdown()
     }
 }
-
-       
-  
