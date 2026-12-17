@@ -2,26 +2,37 @@ package com.scanpro.app
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.arabic.ArabicTextRecognizerOptions
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -42,7 +53,7 @@ class MainActivity : AppCompatActivity() {
 
     private var pdfUri: Uri? = null
     private var savedUri: Uri? = null
-    private var isSaving: Boolean = false
+    private var isBusy: Boolean = false
     private var isDarkMode: Boolean = false
 
     private lateinit var rootLayout: LinearLayout
@@ -52,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var scanButton: Button
     private lateinit var saveButton: Button
     private lateinit var shareButton: Button
+    private lateinit var ocrButton: Button
     private lateinit var libraryButton: Button
     private lateinit var statusView: TextView
     private lateinit var footerView: TextView
@@ -67,7 +79,7 @@ class MainActivity : AppCompatActivity() {
         GmsDocumentScanning.getClient(options)
     }
 
-        private val scanLauncher =
+    private val scanLauncher =
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK) {
                 val document = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
@@ -115,12 +127,12 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { destination ->
             val source = pdfUri
             if (destination == null || source == null) {
-                isSaving = false
+                isBusy = false
                 updateButtonsState()
                 return@registerForActivityResult
             }
 
-            isSaving = true
+            isBusy = true
             statusView.text = "جارٍ حفظ المستند..."
             updateButtonsState()
 
@@ -150,7 +162,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 runOnUiThread {
-                    isSaving = false
+                    isBusy = false
                     if (pdfUri == source) {
                         if (success) {
                             savedUri = destination
@@ -177,7 +189,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(24), dp(40), dp(24), dp(40))
+            setPadding(dp(24), dp(36), dp(24), dp(36))
         }
 
         val scroll = ScrollView(this).apply {
@@ -189,7 +201,7 @@ class MainActivity : AppCompatActivity() {
 
         val logo = TextView(this).apply {
             text = "📄"
-            textSize = 66f
+            textSize = 64f
             gravity = Gravity.CENTER
         }
         rootLayout.addView(logo)
@@ -206,7 +218,7 @@ class MainActivity : AppCompatActivity() {
             text = "الماسح الذكي للمستندات"
             textSize = 19f
             gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, dp(24))
+            setPadding(0, dp(6), 0, dp(20))
         }
         rootLayout.addView(subtitleView)
 
@@ -236,6 +248,11 @@ class MainActivity : AppCompatActivity() {
         }
         rootLayout.addView(shareButton)
 
+        ocrButton = createButton("🔤  استخراج نص (OCR)", "#0891B2").apply {
+            setOnClickListener { promptOcrLanguage() }
+        }
+        rootLayout.addView(ocrButton)
+
         libraryButton = createButton("📚  مكتبة المستندات", "#D97706").apply {
             setOnClickListener { showLibraryDialog() }
         }
@@ -245,7 +262,7 @@ class MainActivity : AppCompatActivity() {
             text = "جاهز لمسح المستندات"
             textSize = 16f
             gravity = Gravity.CENTER
-            setPadding(0, dp(24), 0, dp(14))
+            setPadding(0, dp(22), 0, dp(12))
         }
         rootLayout.addView(statusView)
 
@@ -259,12 +276,140 @@ class MainActivity : AppCompatActivity() {
         savedInstanceState?.let { state ->
             pdfUri = state.getString("pdf")?.let(Uri::parse)
             savedUri = state.getString("saved")?.let(Uri::parse)
-            isSaving = state.getBoolean("saving", false)
+            isBusy = state.getBoolean("saving", false)
             statusView.text = state.getString("status") ?: "جاهز لمسح المستندات"
         }
 
         applyTheme()
         updateButtonsState()
+    }
+
+    private fun promptOcrLanguage() {
+        val targetUri = pdfUri ?: savedUri ?: return
+        AlertDialog.Builder(this)
+            .setTitle("اختر لغة استخراج النص (OCR)")
+            .setItems(arrayOf("العربية (Arabic)", "الإنجليزية (English)")) { _, which ->
+                val useArabic = (which == 0)
+                extractTextFromPdfUri(targetUri, useArabic)
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun extractTextFromPdfUri(uri: Uri, useArabic: Boolean) {
+        isBusy = true
+        val langLabel = if (useArabic) "العربية" else "الإنجليزية"
+        statusView.text = "جارٍ استخراج النص ($langLabel)..."
+        updateButtonsState()
+
+        ioExecutor.execute {
+            val recognizer = if (useArabic) {
+                TextRecognition.getClient(ArabicTextRecognizerOptions.Builder().build())
+            } else {
+                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            }
+
+            var tempPdfFile: File? = null
+            var pfd: ParcelFileDescriptor? = null
+            var renderer: PdfRenderer? = null
+            val sb = StringBuilder()
+            var errorMsg: String? = null
+
+            try {
+                tempPdfFile = File(cacheDir, "ocr_temp_${System.currentTimeMillis()}.pdf")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    tempPdfFile.outputStream().use { out -> input.copyTo(out) }
+                } ?: throw IllegalStateException("تعذر فتح ملف PDF")
+
+                pfd = ParcelFileDescriptor.open(tempPdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                renderer = PdfRenderer(pfd)
+
+                for (i in 0 until renderer.pageCount) {
+                    val page = renderer.openPage(i)
+                    val scale = 2
+                    val bitmap = Bitmap.createBitmap(
+                        page.width * scale,
+                        page.height * scale,
+                        Bitmap.Config.ARGB_8888
+                    ).apply {
+                        eraseColor(Color.WHITE)
+                    }
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    page.close()
+
+                    val inputImage = InputImage.fromBitmap(bitmap, 0)
+                    val visionText = Tasks.await(recognizer.process(inputImage))
+                    bitmap.recycle()
+
+                    if (renderer.pageCount > 1) {
+                        sb.append("--- صفحة ${i + 1} ---\n")
+                    }
+                    val pageText = visionText.text.trim()
+                    sb.append(if (pageText.isNotEmpty()) pageText else "[لا يوجد نص واضح في هذه الصفحة]")
+                    sb.append("\n\n")
+                }
+            } catch (e: Exception) {
+                errorMsg = e.localizedMessage ?: "حدث خطأ أثناء استخراج النص"
+            } finally {
+                try {
+                    renderer?.close()
+                    pfd?.close()
+                    tempPdfFile?.delete()
+                    recognizer.close()
+                } catch (_: Exception) {
+                }
+            }
+
+            val finalText = sb.toString().trim()
+            runOnUiThread {
+                isBusy = false
+                updateButtonsState()
+                if (errorMsg != null) {
+                    statusView.text = "تعذر استخراج النص"
+                    AlertDialog.Builder(this)
+                        .setTitle("تنبيه OCR")
+                        .setMessage("تعذر إتمام استخراج النص:\n$errorMsg\n\nتأكد من اتصال الإنترنت لأول تحميل لنموذج اللغة إن لزم الأمر.")
+                        .setPositiveButton("حسنًا", null)
+                        .show()
+                } else {
+                    statusView.text = "اكتمل استخراج النص ($langLabel) ✓"
+                    showExtractedTextDialog(
+                        if (finalText.isNotEmpty()) finalText else "لم يتم العثور على نص في المستند."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun showExtractedTextDialog(text: String) {
+        val scroll = ScrollView(this).apply {
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+        }
+        val tv = TextView(this).apply {
+            this.text = text
+            textSize = 15f
+            setTextIsSelectable(true)
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        scroll.addView(tv)
+
+        AlertDialog.Builder(this)
+            .setTitle("النص المستخرج (OCR)")
+            .setView(scroll)
+            .setPositiveButton("نسخ النص") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("ScanPro OCR", text))
+                Toast.makeText(this, "تم نسخ النص إلى الحافظة", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("مشاركة النص") { _, _ ->
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                startActivity(Intent.createChooser(shareIntent, "مشاركة النص المستخرج"))
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
     }
 
     private fun toggleDarkMode() {
@@ -291,7 +436,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startScanner() {
-        isSaving = false
+        isBusy = false
         statusView.text = "جارٍ تشغيل الماسح الضوئي..."
         updateButtonsState()
 
@@ -350,10 +495,15 @@ class MainActivity : AppCompatActivity() {
     private fun showFileActionsDialog(file: File) {
         AlertDialog.Builder(this)
             .setTitle(file.name)
-            .setItems(arrayOf("مشاركة الملف", "حذف من المكتبة")) { _, actionIndex ->
+            .setItems(arrayOf("مشاركة الملف", "استخراج نص (OCR)", "حذف من المكتبة")) { _, actionIndex ->
                 when (actionIndex) {
                     0 -> shareUri(uriForFile(file))
                     1 -> {
+                        pdfUri = uriForFile(file)
+                        updateButtonsState()
+                        promptOcrLanguage()
+                    }
+                    2 -> {
                         if (file.delete()) {
                             statusView.text = "تم حذف ${file.name} من المكتبة"
                         } else {
@@ -375,11 +525,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateButtonsState() {
-        scanButton.isEnabled = !isSaving
-        themeButton.isEnabled = !isSaving
-        libraryButton.isEnabled = !isSaving
-        saveButton.isEnabled = !isSaving && pdfUri != null
-        shareButton.isEnabled = !isSaving && (savedUri != null || pdfUri != null)
+        val hasPdf = pdfUri != null || savedUri != null
+        scanButton.isEnabled = !isBusy
+        themeButton.isEnabled = !isBusy
+        libraryButton.isEnabled = !isBusy
+        saveButton.isEnabled = !isBusy && pdfUri != null
+        shareButton.isEnabled = !isBusy && hasPdf
+        ocrButton.isEnabled = !isBusy && hasPdf
     }
 
     private fun createButton(title: String, color: String): Button {
@@ -398,9 +550,9 @@ class MainActivity : AppCompatActivity() {
 
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(60)
+                dp(58)
             ).apply {
-                setMargins(0, dp(7), 0, dp(7))
+                setMargins(0, dp(6), 0, dp(6))
             }
         }
     }
@@ -413,7 +565,7 @@ class MainActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         outState.putString("pdf", pdfUri?.toString())
         outState.putString("saved", savedUri?.toString())
-        outState.putBoolean("saving", isSaving)
+        outState.putBoolean("saving", isBusy)
         outState.putString("status", statusView.text.toString())
     }
 
@@ -422,3 +574,6 @@ class MainActivity : AppCompatActivity() {
         ioExecutor.shutdown()
     }
 }
+
+       
+  
