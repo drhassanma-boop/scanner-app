@@ -52,38 +52,34 @@ class MainActivity : AppCompatActivity() {
     private enum class EnhancementStrength(
         val label: String,
         val flattenStrength: Float,
-        val whiteThreshold: Float,
         val contrastWithFlatten: Float,
         val brightnessWithFlatten: Float,
         val contrastOnlyBoost: Float,
         val brightnessOnlyBoost: Float
     ) {
         LIGHT(
-            label = "خفيف (حماية قصوى للنصوص والكسور)",
-            flattenStrength = 0.45f,
-            whiteThreshold = 244f,
-            contrastWithFlatten = 1.12f,
-            brightnessWithFlatten = 3f,
-            contrastOnlyBoost = 1.20f,
-            brightnessOnlyBoost = 4f
+            label = "خفيف جدًا (حماية قصوى للنصوص والكسور)",
+            flattenStrength = 0.22f,
+            contrastWithFlatten = 1.05f,
+            brightnessWithFlatten = 1f,
+            contrastOnlyBoost = 1.08f,
+            brightnessOnlyBoost = 1f
         ),
         BALANCED(
-            label = "متوازن (موصى به للمستندات)",
-            flattenStrength = 0.70f,
-            whiteThreshold = 238f,
-            contrastWithFlatten = 1.22f,
-            brightnessWithFlatten = 5f,
-            contrastOnlyBoost = 1.32f,
-            brightnessOnlyBoost = 6f
+            label = "متوازن محافظ (حماية عالية للنصوص والكسور)",
+            flattenStrength = 0.35f,
+            contrastWithFlatten = 1.10f,
+            brightnessWithFlatten = 2f,
+            contrastOnlyBoost = 1.14f,
+            brightnessOnlyBoost = 2f
         ),
         STRONG(
-            label = "قوي (للخلفيات الداكنة أو الباهتة جدًا)",
-            flattenStrength = 0.90f,
-            whiteThreshold = 232f,
-            contrastWithFlatten = 1.34f,
-            brightnessWithFlatten = 8f,
-            contrastOnlyBoost = 1.45f,
-            brightnessOnlyBoost = 8f
+            label = "متوسط محافظ (للخلفيات الداكنة مع حماية النص)",
+            flattenStrength = 0.50f,
+            contrastWithFlatten = 1.16f,
+            brightnessWithFlatten = 3f,
+            contrastOnlyBoost = 1.22f,
+            brightnessOnlyBoost = 3f
         )
     }
 
@@ -591,7 +587,7 @@ class MainActivity : AppCompatActivity() {
         val checked = booleanArrayOf(true, true)
         val strengths = EnhancementStrength.entries.toTypedArray()
         val strengthLabels = strengths.map { it.label }.toTypedArray()
-        var selectedStrengthIndex = 1 // متوازن افتراضيًا
+        var selectedStrengthIndex = 0 // خفيف جدًا افتراضيًا لحماية النص والكسور
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -815,8 +811,7 @@ class MainActivity : AppCompatActivity() {
         if (removeShadowsAndCreases) {
             working = flattenLighting(
                 src = working,
-                flattenStrength = strength.flattenStrength,
-                whiteThreshold = strength.whiteThreshold
+                flattenStrength = strength.flattenStrength
             )
         }
 
@@ -833,18 +828,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun flattenLighting(
         src: Bitmap,
-        flattenStrength: Float,
-        whiteThreshold: Float
+        flattenStrength: Float
     ): Bitmap {
         val w = src.width
         val h = src.height
         if (w < 24 || h < 24) return src
 
-        // تقدير ناعم للخلفية لتقليل الهالات حول الحروف الرفيعة والكسور
-        val bgWidth = min(180, max(56, w / 5))
-        val bgHeight = max(24, (h.toFloat() / w.toFloat() * bgWidth).toInt())
+        // تقدير واسع وناعم جدًا للخلفية لتجنب التأثير على الحروف الدقيقة والكسور
+        val bgWidth = min(128, max(40, w / 8))
+        val bgHeight = max(20, (h.toFloat() / w.toFloat() * bgWidth).toInt())
         val smallBg = Bitmap.createScaledBitmap(src, bgWidth, bgHeight, true)
-        val pass1 = Bitmap.createScaledBitmap(smallBg, max(16, bgWidth / 2), max(12, bgHeight / 2), true)
+        val pass1 = Bitmap.createScaledBitmap(smallBg, max(12, bgWidth / 2), max(10, bgHeight / 2), true)
         val smoothBg = Bitmap.createScaledBitmap(pass1, w, h, true)
 
         smallBg.recycle()
@@ -857,7 +851,7 @@ class MainActivity : AppCompatActivity() {
         smoothBg.recycle()
 
         val outPixels = IntArray(w * h)
-        val alphaBlend = flattenStrength.coerceIn(0.1f, 1.0f)
+        val alphaBlend = flattenStrength.coerceIn(0.05f, 0.65f)
 
         for (i in srcPixels.indices) {
             val c = srcPixels[i]
@@ -867,24 +861,18 @@ class MainActivity : AppCompatActivity() {
             val g = Color.green(c).toFloat()
             val bl = Color.blue(c).toFloat()
 
-            val br = max(70f, Color.red(b).toFloat())
-            val bg = max(70f, Color.green(b).toFloat())
-            val bbl = max(70f, Color.blue(b).toFloat())
+            val br = max(90f, Color.red(b).toFloat())
+            val bg = max(90f, Color.green(b).toFloat())
+            val bbl = max(90f, Color.blue(b).toFloat())
 
-            // تسوية تدريجية للإضاءة مع الحفاظ على جزء من الأصل لتجنب تآكل الخطوط الدقيقة
-            val flatR = (r / br) * 246f
-            val flatG = (g / bg) * 246f
-            val flatB = (bl / bbl) * 246f
+            // تسوية لطيفة دون تبييض قسري (255) للحفاظ على النقاط والكسور والخطوط الرفيعة
+            val flatR = (r / br) * 238f
+            val flatG = (g / bg) * 238f
+            val flatB = (bl / bbl) * 238f
 
-            var nr = r * (1f - alphaBlend) + flatR * alphaBlend
-            var ng = g * (1f - alphaBlend) + flatG * alphaBlend
-            var nbl = bl * (1f - alphaBlend) + flatB * alphaBlend
-
-            if (nr > whiteThreshold && ng > whiteThreshold && nbl > whiteThreshold) {
-                nr = 255f
-                ng = 255f
-                nbl = 255f
-            }
+            val nr = r * (1f - alphaBlend) + flatR * alphaBlend
+            val ng = g * (1f - alphaBlend) + flatG * alphaBlend
+            val nbl = bl * (1f - alphaBlend) + flatB * alphaBlend
 
             outPixels[i] = Color.argb(
                 Color.alpha(c),
