@@ -707,7 +707,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (boostFadedText) {
-            working = applyContrastAndBrightness(working, contrast = 1.25f, brightness = 8f)
+            working = boostDocumentReadability(
+                src = working,
+                contrast = if (removeShadowsAndCreases) 1.45f else 1.65f,
+                brightness = if (removeShadowsAndCreases) 14f else 10f
+            )
         }
 
         return working
@@ -716,19 +720,23 @@ class MainActivity : AppCompatActivity() {
     private fun flattenLighting(src: Bitmap): Bitmap {
         val w = src.width
         val h = src.height
-        if (w < 16 || h < 16) return src
+        if (w < 24 || h < 24) return src
 
-        val bgWidth = 128
-        val bgHeight = max(16, (h.toFloat() / w.toFloat() * bgWidth).toInt())
+        // دقة أعلى لتقدير الظلال والطيات بسلاسة دون هالات خشنة
+        val bgWidth = min(240, max(64, w / 4))
+        val bgHeight = max(24, (h.toFloat() / w.toFloat() * bgWidth).toInt())
         val smallBg = Bitmap.createScaledBitmap(src, bgWidth, bgHeight, true)
-        val bgMap = Bitmap.createScaledBitmap(smallBg, w, h, true)
+        val pass1 = Bitmap.createScaledBitmap(smallBg, bgWidth / 2, max(12, bgHeight / 2), true)
+        val smoothBg = Bitmap.createScaledBitmap(pass1, w, h, true)
+
         smallBg.recycle()
+        pass1.recycle()
 
         val srcPixels = IntArray(w * h)
         val bgPixels = IntArray(w * h)
         src.getPixels(srcPixels, 0, w, 0, 0, w, h)
-        bgMap.getPixels(bgPixels, 0, w, 0, 0, w, h)
-        bgMap.recycle()
+        smoothBg.getPixels(bgPixels, 0, w, 0, 0, w, h)
+        smoothBg.recycle()
 
         val outPixels = IntArray(w * h)
         for (i in srcPixels.indices) {
@@ -739,15 +747,29 @@ class MainActivity : AppCompatActivity() {
             val g = Color.green(c)
             val bl = Color.blue(c)
 
-            val br = max(40, Color.red(b))
-            val bg = max(40, Color.green(b))
-            val bbl = max(40, Color.blue(b))
+            // تقدير إضاءة الخلفية في هذه النقطة
+            val br = max(55, Color.red(b))
+            val bg = max(55, Color.green(b))
+            val bbl = max(55, Color.blue(b))
 
-            val nr = min(255, max(0, ((r.toFloat() / br) * 235f).toInt()))
-            val ng = min(255, max(0, ((g.toFloat() / bg) * 235f).toInt()))
-            val nbl = min(255, max(0, ((bl.toFloat() / bbl) * 235f).toInt()))
+            // تحويل النقطة إلى نسبة من إضاءة الخلفية ثم إعادة ضبطها لخلفية ورقية نظيفة (248)
+            var nr = ((r.toFloat() / br) * 248f)
+            var ng = ((g.toFloat() / bg) * 248f)
+            var nbl = ((bl.toFloat() / bbl) * 248f)
 
-            outPixels[i] = Color.argb(Color.alpha(c), nr, ng, nbl)
+            // تبييض الخلفية الرمادية الخفيفة مع الحفاظ على الحبر والنصوص
+            if (nr > 226f && ng > 226f && nbl > 226f) {
+                nr = 255f
+                ng = 255f
+                nbl = 255f
+            }
+
+            outPixels[i] = Color.argb(
+                Color.alpha(c),
+                min(255, max(0, nr.toInt())),
+                min(255, max(0, ng.toInt())),
+                min(255, max(0, nbl.toInt()))
+            )
         }
 
         val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -756,16 +778,18 @@ class MainActivity : AppCompatActivity() {
         return result
     }
 
-    private fun applyContrastAndBrightness(
+    private fun boostDocumentReadability(
         src: Bitmap,
         contrast: Float,
         brightness: Float
     ): Bitmap {
+        // توسيط التباين حول منتصف الطيف اللوني (128) لإبراز الحبر الباهت بوضوح
+        val delta = 128f * (1f - contrast) + brightness
         val cm = ColorMatrix(
             floatArrayOf(
-                contrast, 0f, 0f, 0f, brightness,
-                0f, contrast, 0f, 0f, brightness,
-                0f, 0f, contrast, 0f, brightness,
+                contrast, 0f, 0f, 0f, delta,
+                0f, contrast, 0f, 0f, delta,
+                0f, 0f, contrast, 0f, delta,
                 0f, 0f, 0f, 1f, 0f
             )
         )
