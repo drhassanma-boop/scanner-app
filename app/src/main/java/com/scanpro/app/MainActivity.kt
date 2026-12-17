@@ -67,17 +67,40 @@ class MainActivity : AppCompatActivity() {
         GmsDocumentScanning.getClient(options)
     }
 
-    private val scanLauncher =
+        private val scanLauncher =
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK) {
                 val document = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
                 val pdf = document?.pdf
 
                 if (pdf != null) {
-                    pdfUri = pdf.uri
-                    savedUri = null
-                    statusView.text = "تم المسح بنجاح ✓\nعدد الصفحات: ${pdf.pageCount}"
+                    statusView.text = "جارٍ تجهيز المستند..."
                     updateButtonsState()
+
+                    ioExecutor.execute {
+                        var preparedUri: Uri? = null
+                        try {
+                            val tempFile = File(scansDir, "Temp_Scan_${System.currentTimeMillis()}.pdf")
+                            contentResolver.openInputStream(pdf.uri)?.use { input ->
+                                tempFile.outputStream().use { output ->
+                                    input.copyTo(output)
+                                    output.flush()
+                                }
+                            }
+                            if (tempFile.exists() && tempFile.length() > 0L) {
+                                preparedUri = uriForFile(tempFile)
+                            }
+                        } catch (_: Exception) {
+                            preparedUri = null
+                        }
+
+                        runOnUiThread {
+                            pdfUri = preparedUri ?: pdf.uri
+                            savedUri = null
+                            statusView.text = "تم المسح بنجاح ✓\nعدد الصفحات: ${pdf.pageCount}"
+                            updateButtonsState()
+                        }
+                    }
                 } else {
                     statusView.text = "تعذر إنشاء ملف PDF"
                     updateButtonsState()
