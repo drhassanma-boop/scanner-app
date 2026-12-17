@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -60,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var subtitleView: TextView
     private lateinit var themeButton: Button
     private lateinit var scanButton: Button
+    private lateinit var pickFileButton: Button
     private lateinit var saveButton: Button
     private lateinit var shareButton: Button
     private lateinit var ocrButton: Button
@@ -85,6 +87,7 @@ class MainActivity : AppCompatActivity() {
                 val pdf = document?.pdf
 
                 if (pdf != null) {
+                    isBusy = true
                     statusView.text = "جارٍ تجهيز المستند..."
                     updateButtonsState()
 
@@ -106,6 +109,7 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         runOnUiThread {
+                            isBusy = false
                             pdfUri = preparedUri ?: pdf.uri
                             savedUri = null
                             statusView.text = "تم المسح بنجاح ✓\nعدد الصفحات: ${pdf.pageCount}"
@@ -120,6 +124,25 @@ class MainActivity : AppCompatActivity() {
                 statusView.text = "تم إلغاء المسح"
                 updateButtonsState()
             }
+        }
+
+    private val pickFileLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+            }
+
+            pdfUri = uri
+            savedUri = uri
+            statusView.text = "تم اختيار ملف من الهاتف ✓"
+            updateButtonsState()
+            extractTextFromUri(uri)
         }
 
     private val saveLauncher =
@@ -188,7 +211,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(24), dp(36), dp(24), dp(36))
+            setPadding(dp(24), dp(32), dp(24), dp(32))
         }
 
         val scroll = ScrollView(this).apply {
@@ -200,14 +223,14 @@ class MainActivity : AppCompatActivity() {
 
         val logo = TextView(this).apply {
             text = "📄"
-            textSize = 64f
+            textSize = 60f
             gravity = Gravity.CENTER
         }
         rootLayout.addView(logo)
 
         titleView = TextView(this).apply {
             text = "Scan Pro"
-            textSize = 34f
+            textSize = 32f
             gravity = Gravity.CENTER
             setTypeface(null, Typeface.BOLD)
         }
@@ -215,9 +238,9 @@ class MainActivity : AppCompatActivity() {
 
         subtitleView = TextView(this).apply {
             text = "الماسح الذكي للمستندات"
-            textSize = 19f
+            textSize = 18f
             gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, dp(20))
+            setPadding(0, dp(4), 0, dp(16))
         }
         rootLayout.addView(subtitleView)
 
@@ -234,6 +257,13 @@ class MainActivity : AppCompatActivity() {
         }
         rootLayout.addView(scanButton)
 
+        pickFileButton = createButton("📂  اختيار ملف من الهاتف (OCR)", "#0F766E").apply {
+            setOnClickListener {
+                pickFileLauncher.launch(arrayOf("application/pdf", "image/*"))
+            }
+        }
+        rootLayout.addView(pickFileButton)
+
         saveButton = createButton("📥  حفظ ملف PDF", "#059669").apply {
             setOnClickListener {
                 val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -248,7 +278,7 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(shareButton)
 
         ocrButton = createButton("🔤  استخراج نص (OCR)", "#0891B2").apply {
-            setOnClickListener { startOcrForCurrentPdf() }
+            setOnClickListener { startOcrForCurrentDocument() }
         }
         rootLayout.addView(ocrButton)
 
@@ -261,7 +291,7 @@ class MainActivity : AppCompatActivity() {
             text = "جاهز لمسح المستندات"
             textSize = 16f
             gravity = Gravity.CENTER
-            setPadding(0, dp(22), 0, dp(12))
+            setPadding(0, dp(20), 0, dp(10))
         }
         rootLayout.addView(statusView)
 
@@ -283,12 +313,12 @@ class MainActivity : AppCompatActivity() {
         updateButtonsState()
     }
 
-    private fun startOcrForCurrentPdf() {
+    private fun startOcrForCurrentDocument() {
         val targetUri = pdfUri ?: savedUri ?: return
-        extractTextFromPdfUri(targetUri)
+        extractTextFromUri(targetUri)
     }
 
-    private fun extractTextFromPdfUri(uri: Uri) {
+    private fun extractTextFromUri(uri: Uri) {
         isBusy = true
         statusView.text = "جارٍ استخراج النص (English / Latin)..."
         updateButtonsState()
@@ -296,44 +326,60 @@ class MainActivity : AppCompatActivity() {
         ioExecutor.execute {
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-            var tempPdfFile: File? = null
+            var tempFile: File? = null
             var pfd: ParcelFileDescriptor? = null
             var renderer: PdfRenderer? = null
             val sb = StringBuilder()
             var errorMsg: String? = null
 
             try {
-                tempPdfFile = File(cacheDir, "ocr_temp_${System.currentTimeMillis()}.pdf")
-                contentResolver.openInputStream(uri)?.use { input ->
-                    tempPdfFile.outputStream().use { out -> input.copyTo(out) }
-                } ?: throw IllegalStateException("تعذر فتح ملف PDF")
+                val mimeType = contentResolver.getType(uri) ?: ""
+                val isImage = mimeType.startsWith("image/")
 
-                pfd = ParcelFileDescriptor.open(tempPdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
-                renderer = PdfRenderer(pfd)
-
-                for (i in 0 until renderer.pageCount) {
-                    val page = renderer.openPage(i)
-                    val scale = 2
-                    val bitmap = Bitmap.createBitmap(
-                        page.width * scale,
-                        page.height * scale,
-                        Bitmap.Config.ARGB_8888
-                    ).apply {
-                        eraseColor(Color.WHITE)
-                    }
-                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    page.close()
+                if (isImage) {
+                    val bitmap = contentResolver.openInputStream(uri)?.use { input ->
+                        BitmapFactory.decodeStream(input)
+                    } ?: throw IllegalStateException("تعذر قراءة الصورة")
 
                     val inputImage = InputImage.fromBitmap(bitmap, 0)
                     val visionText = Tasks.await(recognizer.process(inputImage))
                     bitmap.recycle()
 
-                    if (renderer.pageCount > 1) {
-                        sb.append("--- صفحة ${i + 1} ---\n")
+                    val text = visionText.text.trim()
+                    sb.append(if (text.isNotEmpty()) text else "[لم يتم العثور على نص واضح في الصورة]")
+                } else {
+                    tempFile = File(cacheDir, "ocr_temp_${System.currentTimeMillis()}.pdf")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        tempFile.outputStream().use { out -> input.copyTo(out) }
+                    } ?: throw IllegalStateException("تعذر فتح ملف PDF")
+
+                    pfd = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                    renderer = PdfRenderer(pfd)
+
+                    for (i in 0 until renderer.pageCount) {
+                        val page = renderer.openPage(i)
+                        val scale = 2
+                        val bitmap = Bitmap.createBitmap(
+                            page.width * scale,
+                            page.height * scale,
+                            Bitmap.Config.ARGB_8888
+                        ).apply {
+                            eraseColor(Color.WHITE)
+                        }
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        page.close()
+
+                        val inputImage = InputImage.fromBitmap(bitmap, 0)
+                        val visionText = Tasks.await(recognizer.process(inputImage))
+                        bitmap.recycle()
+
+                        if (renderer.pageCount > 1) {
+                            sb.append("--- صفحة ${i + 1} ---\n")
+                        }
+                        val pageText = visionText.text.trim()
+                        sb.append(if (pageText.isNotEmpty()) pageText else "[لا يوجد نص واضح في هذه الصفحة]")
+                        sb.append("\n\n")
                     }
-                    val pageText = visionText.text.trim()
-                    sb.append(if (pageText.isNotEmpty()) pageText else "[لا يوجد نص واضح في هذه الصفحة]")
-                    sb.append("\n\n")
                 }
             } catch (e: Exception) {
                 errorMsg = e.localizedMessage ?: "حدث خطأ أثناء استخراج النص"
@@ -341,7 +387,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     renderer?.close()
                     pfd?.close()
-                    tempPdfFile?.delete()
+                    tempFile?.delete()
                     recognizer.close()
                 } catch (_: Exception) {
                 }
@@ -440,16 +486,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun shareUri(uri: Uri) {
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/pdf"
+            type = contentResolver.getType(uri) ?: "application/pdf"
             putExtra(Intent.EXTRA_STREAM, uri)
-            clipData = ClipData.newRawUri("ScanPro PDF", uri)
+            clipData = ClipData.newRawUri("ScanPro Document", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(Intent.createChooser(intent, "مشاركة المستند"))
     }
 
     private fun shareCurrentPDF() {
-        val uriToShare = savedUri ?: pdfUri ?: return
+        val uriToShare = pdfUri ?: savedUri ?: return
         shareUri(uriToShare)
     }
 
@@ -486,9 +532,11 @@ class MainActivity : AppCompatActivity() {
                 when (actionIndex) {
                     0 -> shareUri(uriForFile(file))
                     1 -> {
-                        pdfUri = uriForFile(file)
+                        val fileUri = uriForFile(file)
+                        pdfUri = fileUri
+                        savedUri = fileUri
                         updateButtonsState()
-                        startOcrForCurrentPdf()
+                        extractTextFromUri(fileUri)
                     }
                     2 -> {
                         if (file.delete()) {
@@ -512,19 +560,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateButtonsState() {
-        val hasPdf = pdfUri != null || savedUri != null
+        val hasDocument = pdfUri != null || savedUri != null
         scanButton.isEnabled = !isBusy
+        pickFileButton.isEnabled = !isBusy
         themeButton.isEnabled = !isBusy
         libraryButton.isEnabled = !isBusy
         saveButton.isEnabled = !isBusy && pdfUri != null
-        shareButton.isEnabled = !isBusy && hasPdf
-        ocrButton.isEnabled = !isBusy && hasPdf
+        shareButton.isEnabled = !isBusy && hasDocument
+        ocrButton.isEnabled = !isBusy && hasDocument
     }
 
     private fun createButton(title: String, color: String): Button {
         return Button(this).apply {
             text = title
-            textSize = 17f
+            textSize = 16.5f
             isAllCaps = false
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
@@ -537,9 +586,9 @@ class MainActivity : AppCompatActivity() {
 
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(58)
+                dp(56)
             ).apply {
-                setMargins(0, dp(6), 0, dp(6))
+                setMargins(0, dp(5), 0, dp(5))
             }
         }
     }
