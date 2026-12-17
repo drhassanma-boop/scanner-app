@@ -7,9 +7,14 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Bundle
@@ -34,10 +39,13 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
 
 class MainActivity : AppCompatActivity() {
 
@@ -56,12 +64,19 @@ class MainActivity : AppCompatActivity() {
     private var isBusy: Boolean = false
     private var isDarkMode: Boolean = false
 
+    // حالة تصوير البطاقة من الوجهين
+    private var idScanMode: Boolean = false
+    private var awaitingBackId: Boolean = false
+    private var frontIdBitmap: Bitmap? = null
+
     private lateinit var rootLayout: LinearLayout
     private lateinit var titleView: TextView
     private lateinit var subtitleView: TextView
     private lateinit var themeButton: Button
     private lateinit var scanButton: Button
+    private lateinit var idScanButton: Button
     private lateinit var pickFileButton: Button
+    private lateinit var enhanceButton: Button
     private lateinit var saveButton: Button
     private lateinit var shareButton: Button
     private lateinit var ocrButton: Button
@@ -87,40 +102,18 @@ class MainActivity : AppCompatActivity() {
                 val pdf = document?.pdf
 
                 if (pdf != null) {
-                    isBusy = true
-                    statusView.text = "جارٍ تجهيز المستند..."
-                    updateButtonsState()
-
-                    ioExecutor.execute {
-                        var preparedUri: Uri? = null
-                        try {
-                            val tempFile = File(scansDir, "Temp_Scan_${System.currentTimeMillis()}.pdf")
-                            contentResolver.openInputStream(pdf.uri)?.use { input ->
-                                tempFile.outputStream().use { output ->
-                                    input.copyTo(output)
-                                    output.flush()
-                                }
-                            }
-                            if (tempFile.exists() && tempFile.length() > 0L) {
-                                preparedUri = uriForFile(tempFile)
-                            }
-                        } catch (_: Exception) {
-                            preparedUri = null
-                        }
-
-                        runOnUiThread {
-                            isBusy = false
-                            pdfUri = preparedUri ?: pdf.uri
-                            savedUri = null
-                            statusView.text = "تم المسح بنجاح ✓\nعدد الصفحات: ${pdf.pageCount}"
-                            updateButtonsState()
-                        }
+                    if (idScanMode) {
+                        handleIdScanStep(pdf.uri)
+                    } else {
+                        handleStandardScanResult(pdf.uri, pdf.pageCount)
                     }
                 } else {
+                    resetIdScanState()
                     statusView.text = "تعذر إنشاء ملف PDF"
                     updateButtonsState()
                 }
             } else {
+                resetIdScanState()
                 statusView.text = "تم إلغاء المسح"
                 updateButtonsState()
             }
@@ -211,7 +204,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(24), dp(32), dp(24), dp(32))
+            setPadding(dp(22), dp(24), dp(22), dp(24))
         }
 
         val scroll = ScrollView(this).apply {
@@ -223,14 +216,14 @@ class MainActivity : AppCompatActivity() {
 
         val logo = TextView(this).apply {
             text = "📄"
-            textSize = 60f
+            textSize = 54f
             gravity = Gravity.CENTER
         }
         rootLayout.addView(logo)
 
         titleView = TextView(this).apply {
             text = "Scan Pro"
-            textSize = 32f
+            textSize = 30f
             gravity = Gravity.CENTER
             setTypeface(null, Typeface.BOLD)
         }
@@ -238,9 +231,9 @@ class MainActivity : AppCompatActivity() {
 
         subtitleView = TextView(this).apply {
             text = "الماسح الذكي للمستندات"
-            textSize = 18f
+            textSize = 17f
             gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, dp(16))
+            setPadding(0, dp(4), 0, dp(12))
         }
         rootLayout.addView(subtitleView)
 
@@ -253,9 +246,17 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(themeButton)
 
         scanButton = createButton("📷  مسح مستند أو اختيار صورة", "#2563EB").apply {
-            setOnClickListener { startScanner() }
+            setOnClickListener {
+                resetIdScanState()
+                startScanner()
+            }
         }
         rootLayout.addView(scanButton)
+
+        idScanButton = createButton("🪪  مسح بطاقة (وجهين)", "#4F46E5").apply {
+            setOnClickListener { startTwoSidedIdScan() }
+        }
+        rootLayout.addView(idScanButton)
 
         pickFileButton = createButton("📂  اختيار ملف من الهاتف (OCR)", "#0F766E").apply {
             setOnClickListener {
@@ -263,6 +264,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         rootLayout.addView(pickFileButton)
+
+        enhanceButton = createButton("✨  تحسين المستند", "#BE185D").apply {
+            setOnClickListener { showEnhancementDialog() }
+        }
+        rootLayout.addView(enhanceButton)
 
         saveButton = createButton("📥  حفظ ملف PDF", "#059669").apply {
             setOnClickListener {
@@ -289,9 +295,9 @@ class MainActivity : AppCompatActivity() {
 
         statusView = TextView(this).apply {
             text = "جاهز لمسح المستندات"
-            textSize = 16f
+            textSize = 15.5f
             gravity = Gravity.CENTER
-            setPadding(0, dp(20), 0, dp(10))
+            setPadding(0, dp(16), 0, dp(8))
         }
         rootLayout.addView(statusView)
 
@@ -312,6 +318,468 @@ class MainActivity : AppCompatActivity() {
         applyTheme()
         updateButtonsState()
     }
+
+    // ==================== مسح البطاقة من الوجهين ====================
+
+    private fun startTwoSidedIdScan() {
+        resetIdScanState()
+        idScanMode = true
+        awaitingBackId = false
+        statusView.text = "وضع البطاقة: صوّر الوجه الأمامي أولًا"
+        startScanner()
+    }
+
+    private fun resetIdScanState() {
+        idScanMode = false
+        awaitingBackId = false
+        frontIdBitmap?.recycle()
+        frontIdBitmap = null
+    }
+
+    private fun handleIdScanStep(scannedPdfUri: Uri) {
+        isBusy = true
+        statusView.text = if (!awaitingBackId) {
+            "جارٍ تجهيز الوجه الأمامي..."
+        } else {
+            "جارٍ دمج الوجهين في ملف PDF..."
+        }
+        updateButtonsState()
+
+        ioExecutor.execute {
+            val rendered = renderFirstPageToBitmap(scannedPdfUri)
+            if (rendered == null) {
+                runOnUiThread {
+                    isBusy = false
+                    resetIdScanState()
+                    statusView.text = "تعذر قراءة صورة البطاقة"
+                    updateButtonsState()
+                }
+                return@execute
+            }
+
+            if (!awaitingBackId) {
+                frontIdBitmap?.recycle()
+                frontIdBitmap = rendered
+                awaitingBackId = true
+
+                runOnUiThread {
+                    isBusy = false
+                    statusView.text = "تم التقاط الوجه الأمامي ✓"
+                    updateButtonsState()
+
+                    AlertDialog.Builder(this)
+                        .setTitle("الوجه الخلفي للبطاقة")
+                        .setMessage("تم التقاط الوجه الأمامي بنجاح. هل تريد تصوير الوجه الخلفي الآن؟")
+                        .setPositiveButton("تصوير الوجه الخلفي") { _, _ ->
+                            startScanner()
+                        }
+                        .setNegativeButton("إلغاء") { _, _ ->
+                            resetIdScanState()
+                            statusView.text = "تم إلغاء مسح البطاقة"
+                            updateButtonsState()
+                        }
+                        .setCancelable(false)
+                        .show()
+                }
+            } else {
+                val front = frontIdBitmap
+                val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                val outFile = File(scansDir, "ScanPro_ID_$timestamp.pdf")
+                val merged = if (front != null && !front.isRecycled) {
+                    mergeFrontAndBackToPdf(front, rendered, outFile)
+                } else {
+                    false
+                }
+
+                rendered.recycle()
+                resetIdScanState()
+
+                runOnUiThread {
+                    isBusy = false
+                    if (merged && outFile.exists()) {
+                        val fileUri = uriForFile(outFile)
+                        pdfUri = fileUri
+                        savedUri = null
+                        statusView.text = "تم إنشاء ملف البطاقة (وجهين) في صفحة واحدة ✓"
+                    } else {
+                        statusView.text = "تعذر دمج وجهي البطاقة"
+                    }
+                    updateButtonsState()
+                }
+            }
+        }
+    }
+
+    private fun renderFirstPageToBitmap(uri: Uri): Bitmap? {
+        var tempFile: File? = null
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        return try {
+            tempFile = File(cacheDir, "id_page_${System.currentTimeMillis()}.pdf")
+            contentResolver.openInputStream(uri)?.use { input ->
+                tempFile.outputStream().use { out -> input.copyTo(out) }
+            } ?: return null
+
+            pfd = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(pfd)
+            if (renderer.pageCount <= 0) return null
+
+            val page = renderer.openPage(0)
+            val scale = 2
+            val bitmap = Bitmap.createBitmap(
+                max(1, page.width * scale),
+                max(1, page.height * scale),
+                Bitmap.Config.ARGB_8888
+            ).apply {
+                eraseColor(Color.WHITE)
+            }
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            page.close()
+            bitmap
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                renderer?.close()
+                pfd?.close()
+                tempFile?.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun mergeFrontAndBackToPdf(front: Bitmap, back: Bitmap, outputFile: File): Boolean {
+        val pdfDocument = PdfDocument()
+        return try {
+            val pageWidth = 1240
+            val cardMargin = 48
+            val labelSpace = 36
+            val usableWidth = pageWidth - (cardMargin * 2)
+
+            val frontScaled = scaleToWidth(front, usableWidth)
+            val backScaled = scaleToWidth(back, usableWidth)
+            val pageHeight = max(
+                1754,
+                frontScaled.height + backScaled.height + (cardMargin * 3) + (labelSpace * 2)
+            )
+
+            val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, 1).create()
+            val page = pdfDocument.startPage(pageInfo)
+            val canvas = page.canvas
+
+            canvas.drawColor(Color.WHITE)
+
+            val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.DKGRAY
+                textSize = 24f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+
+            val frontTop = cardMargin + labelSpace
+            canvas.drawText("الوجه الأمامي (Front)", cardMargin.toFloat(), cardMargin + 22f, labelPaint)
+            canvas.drawBitmap(frontScaled, cardMargin.toFloat(), frontTop.toFloat(), null)
+
+            val backLabelY = frontTop + frontScaled.height + cardMargin + 22f
+            val backTop = frontTop + frontScaled.height + cardMargin + labelSpace
+            canvas.drawText("الوجه الخلفي (Back)", cardMargin.toFloat(), backLabelY, labelPaint)
+            canvas.drawBitmap(backScaled, cardMargin.toFloat(), backTop.toFloat(), null)
+
+            pdfDocument.finishPage(page)
+
+            FileOutputStream(outputFile).use { out ->
+                pdfDocument.writeTo(out)
+                out.flush()
+            }
+
+            frontScaled.recycle()
+            backScaled.recycle()
+            outputFile.exists() && outputFile.length() > 0L
+        } catch (_: Exception) {
+            false
+        } finally {
+            pdfDocument.close()
+        }
+    }
+
+    private fun scaleToWidth(bitmap: Bitmap, targetWidth: Int): Bitmap {
+        if (bitmap.width == targetWidth) {
+            return bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val ratio = targetWidth.toFloat() / bitmap.width.toFloat()
+        val targetHeight = max(1, (bitmap.height * ratio).toInt())
+        return Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
+    }
+
+    private fun handleStandardScanResult(scannedUri: Uri, pageCount: Int) {
+        isBusy = true
+        statusView.text = "جارٍ تجهيز المستند..."
+        updateButtonsState()
+
+        ioExecutor.execute {
+            var preparedUri: Uri? = null
+            try {
+                val tempFile = File(scansDir, "Temp_Scan_${System.currentTimeMillis()}.pdf")
+                contentResolver.openInputStream(scannedUri)?.use { input ->
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                    }
+                }
+                if (tempFile.exists() && tempFile.length() > 0L) {
+                    preparedUri = uriForFile(tempFile)
+                }
+            } catch (_: Exception) {
+                preparedUri = null
+            }
+
+            runOnUiThread {
+                isBusy = false
+                pdfUri = preparedUri ?: scannedUri
+                savedUri = null
+                statusView.text = "تم المسح بنجاح ✓\nعدد الصفحات: $pageCount"
+                updateButtonsState()
+            }
+        }
+    }
+
+    // ==================== تحسين الصور والمستندات ====================
+
+    private fun showEnhancementDialog() {
+        val targetUri = pdfUri ?: savedUri ?: return
+        val options = arrayOf(
+            "إزالة الظلال وآثار طيات الورق",
+            "تحسين المستندات الباهتة والصور القديمة"
+        )
+        val checked = booleanArrayOf(true, true)
+
+        AlertDialog.Builder(this)
+            .setTitle("خيارات تحسين المستند")
+            .setMultiChoiceItems(options, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("تطبيق التحسين") { _, _ ->
+                val removeShadows = checked[0]
+                val boostFaded = checked[1]
+                if (!removeShadows && !boostFaded) {
+                    Toast.makeText(this, "اختر خيارًا واحدًا على الأقل", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                applyEnhancementToDocument(targetUri, removeShadows, boostFaded)
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun applyEnhancementToDocument(
+        uri: Uri,
+        removeShadowsAndCreases: Boolean,
+        boostFadedText: Boolean
+    ) {
+        isBusy = true
+        statusView.text = "جارٍ تحسين المستند..."
+        updateButtonsState()
+
+        ioExecutor.execute {
+            var tempFile: File? = null
+            var pfd: ParcelFileDescriptor? = null
+            var renderer: PdfRenderer? = null
+            val pdfDocument = PdfDocument()
+            var errorMsg: String? = null
+            var outFile: File? = null
+
+            try {
+                val mimeType = contentResolver.getType(uri) ?: ""
+                val isImage = mimeType.startsWith("image/")
+                val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                outFile = File(scansDir, "ScanPro_Enhanced_$timestamp.pdf")
+
+                if (isImage) {
+                    val rawBitmap = contentResolver.openInputStream(uri)?.use { input ->
+                        BitmapFactory.decodeStream(input)
+                    } ?: throw IllegalStateException("تعذر قراءة الصورة")
+
+                    val enhanced = enhanceDocumentBitmap(rawBitmap, removeShadowsAndCreases, boostFadedText)
+                    if (enhanced !== rawBitmap) rawBitmap.recycle()
+
+                    writeBitmapToSinglePagePdf(pdfDocument, enhanced, outFile)
+                    enhanced.recycle()
+                } else {
+                    tempFile = File(cacheDir, "enhance_temp_${System.currentTimeMillis()}.pdf")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        tempFile.outputStream().use { out -> input.copyTo(out) }
+                    } ?: throw IllegalStateException("تعذر فتح ملف PDF")
+
+                    pfd = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                    renderer = PdfRenderer(pfd)
+
+                    for (i in 0 until renderer.pageCount) {
+                        val page = renderer.openPage(i)
+                        val scale = 2
+                        val pageBitmap = Bitmap.createBitmap(
+                            max(1, page.width * scale),
+                            max(1, page.height * scale),
+                            Bitmap.Config.ARGB_8888
+                        ).apply {
+                            eraseColor(Color.WHITE)
+                        }
+                        page.render(pageBitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        page.close()
+
+                        val enhancedPage = enhanceDocumentBitmap(
+                            pageBitmap,
+                            removeShadowsAndCreases,
+                            boostFadedText
+                        )
+                        if (enhancedPage !== pageBitmap) pageBitmap.recycle()
+
+                        val pageInfo = PdfDocument.PageInfo.Builder(
+                            enhancedPage.width,
+                            enhancedPage.height,
+                            i + 1
+                        ).create()
+                        val pdfPage = pdfDocument.startPage(pageInfo)
+                        pdfPage.canvas.drawBitmap(enhancedPage, 0f, 0f, null)
+                        pdfDocument.finishPage(pdfPage)
+                        enhancedPage.recycle()
+                    }
+
+                    FileOutputStream(outFile).use { fos ->
+                        pdfDocument.writeTo(fos)
+                        fos.flush()
+                    }
+                }
+
+                if (outFile == null || !outFile.exists() || outFile.length() == 0L) {
+                    throw IllegalStateException("تعذر إنشاء ملف PDF المحسّن")
+                }
+            } catch (e: Exception) {
+                errorMsg = e.localizedMessage ?: "حدث خطأ أثناء التحسين"
+            } finally {
+                try {
+                    pdfDocument.close()
+                    renderer?.close()
+                    pfd?.close()
+                    tempFile?.delete()
+                } catch (_: Exception) {
+                }
+            }
+
+            runOnUiThread {
+                isBusy = false
+                if (errorMsg != null || outFile == null) {
+                    statusView.text = "تعذر تحسين المستند"
+                    AlertDialog.Builder(this)
+                        .setTitle("تنبيه التحسين")
+                        .setMessage("تعذر إتمام التحسين:\n${errorMsg ?: "خطأ غير معروف"}")
+                        .setPositiveButton("حسنًا", null)
+                        .show()
+                } else {
+                    val enhancedUri = uriForFile(outFile)
+                    pdfUri = enhancedUri
+                    savedUri = null
+                    statusView.text = "تم تحسين المستند وحفظه في المكتبة ✓"
+                }
+                updateButtonsState()
+            }
+        }
+    }
+
+    private fun writeBitmapToSinglePagePdf(pdfDocument: PdfDocument, bitmap: Bitmap, outFile: File) {
+        val pageInfo = PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, 1).create()
+        val page = pdfDocument.startPage(pageInfo)
+        page.canvas.drawBitmap(bitmap, 0f, 0f, null)
+        pdfDocument.finishPage(page)
+        FileOutputStream(outFile).use { fos ->
+            pdfDocument.writeTo(fos)
+            fos.flush()
+        }
+    }
+
+    private fun enhanceDocumentBitmap(
+        source: Bitmap,
+        removeShadowsAndCreases: Boolean,
+        boostFadedText: Boolean
+    ): Bitmap {
+        var working = source.copy(Bitmap.Config.ARGB_8888, true)
+
+        if (removeShadowsAndCreases) {
+            working = flattenLighting(working)
+        }
+
+        if (boostFadedText) {
+            working = applyContrastAndBrightness(working, contrast = 1.25f, brightness = 8f)
+        }
+
+        return working
+    }
+
+    private fun flattenLighting(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w < 16 || h < 16) return src
+
+        val bgWidth = 128
+        val bgHeight = max(16, (h.toFloat() / w.toFloat() * bgWidth).toInt())
+        val smallBg = Bitmap.createScaledBitmap(src, bgWidth, bgHeight, true)
+        val bgMap = Bitmap.createScaledBitmap(smallBg, w, h, true)
+        smallBg.recycle()
+
+        val srcPixels = IntArray(w * h)
+        val bgPixels = IntArray(w * h)
+        src.getPixels(srcPixels, 0, w, 0, 0, w, h)
+        bgMap.getPixels(bgPixels, 0, w, 0, 0, w, h)
+        bgMap.recycle()
+
+        val outPixels = IntArray(w * h)
+        for (i in srcPixels.indices) {
+            val c = srcPixels[i]
+            val b = bgPixels[i]
+
+            val r = Color.red(c)
+            val g = Color.green(c)
+            val bl = Color.blue(c)
+
+            val br = max(40, Color.red(b))
+            val bg = max(40, Color.green(b))
+            val bbl = max(40, Color.blue(b))
+
+            val nr = min(255, max(0, ((r.toFloat() / br) * 235f).toInt()))
+            val ng = min(255, max(0, ((g.toFloat() / bg) * 235f).toInt()))
+            val nbl = min(255, max(0, ((bl.toFloat() / bbl) * 235f).toInt()))
+
+            outPixels[i] = Color.argb(Color.alpha(c), nr, ng, nbl)
+        }
+
+        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(outPixels, 0, w, 0, 0, w, h)
+        src.recycle()
+        return result
+    }
+
+    private fun applyContrastAndBrightness(
+        src: Bitmap,
+        contrast: Float,
+        brightness: Float
+    ): Bitmap {
+        val cm = ColorMatrix(
+            floatArrayOf(
+                contrast, 0f, 0f, 0f, brightness,
+                0f, contrast, 0f, 0f, brightness,
+                0f, 0f, contrast, 0f, brightness,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(cm)
+        }
+        canvas.drawBitmap(src, 0f, 0f, paint)
+        src.recycle()
+        return out
+    }
+
+    // ==================== استخراج النص (OCR) ====================
 
     private fun startOcrForCurrentDocument() {
         val targetUri = pdfUri ?: savedUri ?: return
@@ -360,8 +828,8 @@ class MainActivity : AppCompatActivity() {
                         val page = renderer.openPage(i)
                         val scale = 2
                         val bitmap = Bitmap.createBitmap(
-                            page.width * scale,
-                            page.height * scale,
+                            max(1, page.width * scale),
+                            max(1, page.height * scale),
                             Bitmap.Config.ARGB_8888
                         ).apply {
                             eraseColor(Color.WHITE)
@@ -445,6 +913,8 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    // ==================== الواجهة والمكتبة والمشاركة ====================
+
     private fun toggleDarkMode() {
         isDarkMode = !isDarkMode
         prefs.edit().putBoolean("dark_mode", isDarkMode).apply()
@@ -479,6 +949,7 @@ class MainActivity : AppCompatActivity() {
                 scanLauncher.launch(request)
             }
             .addOnFailureListener {
+                resetIdScanState()
                 statusView.text = "تعذر تشغيل الماسح. تحقق من خدمات Google Play والاتصال بالإنترنت."
                 updateButtonsState()
             }
@@ -562,7 +1033,9 @@ class MainActivity : AppCompatActivity() {
     private fun updateButtonsState() {
         val hasDocument = pdfUri != null || savedUri != null
         scanButton.isEnabled = !isBusy
+        idScanButton.isEnabled = !isBusy
         pickFileButton.isEnabled = !isBusy
+        enhanceButton.isEnabled = !isBusy && hasDocument
         themeButton.isEnabled = !isBusy
         libraryButton.isEnabled = !isBusy
         saveButton.isEnabled = !isBusy && pdfUri != null
@@ -573,7 +1046,7 @@ class MainActivity : AppCompatActivity() {
     private fun createButton(title: String, color: String): Button {
         return Button(this).apply {
             text = title
-            textSize = 16.5f
+            textSize = 16f
             isAllCaps = false
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
@@ -581,14 +1054,14 @@ class MainActivity : AppCompatActivity() {
 
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(color))
-                cornerRadius = dp(16).toFloat()
+                cornerRadius = dp(15).toFloat()
             }
 
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(56)
+                dp(52)
             ).apply {
-                setMargins(0, dp(5), 0, dp(5))
+                setMargins(0, dp(4), 0, dp(4))
             }
         }
     }
@@ -607,6 +1080,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        resetIdScanState()
         ioExecutor.shutdown()
     }
 }
